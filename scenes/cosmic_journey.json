@@ -1,54 +1,66 @@
 {
-  "name": "cosmic-to-atom",
+  "name": "cosmic-to-atom-v2",
   "width": 1920,
   "height": 1080,
   "fps": 60,
-  "duration": 30,
+  "duration": 32,
   "bloom": {
-    "strength": 1.15,
-    "radius": 0.45,
-    "threshold": 0.22
+    "strength": 1.05,
+    "radius": 0.42,
+    "threshold": 0.24
   },
-  "segments": [
-    {
-      "id": "nebula",
-      "type": "nebula",
-      "start": 0,
-      "end": 7,
-      "primaryColor": "#38bdf8",
-      "secondaryColor": "#a855f7",
-      "accentColor": "#f59e0b",
-      "speed": 1.0
-    },
-    {
-      "id": "blackhole",
-      "type": "blackhole",
-      "start": 7,
-      "end": 18,
-      "primaryColor": "#ff7b00",
-      "secondaryColor": "#ffd166",
-      "accentColor": "#3b82f6",
-      "speed": 1.2
-    },
-    {
-      "id": "wormhole",
-      "type": "wormhole",
-      "start": 18,
-      "end": 24,
-      "primaryColor": "#06b6d4",
-      "secondaryColor": "#6366f1",
-      "accentColor": "#ec4899",
-      "speed": 1.8
-    },
-    {
-      "id": "atom",
-      "type": "atom",
-      "start": 24,
-      "end": 30,
-      "primaryColor": "#22d3ee",
-      "secondaryColor": "#f43f5e",
-      "accentColor": "#fde047",
-      "speed": 1.4
-    }
-  ]
+  "terms": {
+    "arabic": [
+      "أفق الحدث",
+      "نسيج الزمكان",
+      "ثقب أسود",
+      "سديم كوني",
+      "مدار كمي",
+      "سرعة الضوء",
+      "نواة الذرة",
+      "جاذبية فائقة",
+      "انحناء الضوء",
+      "قرص التراكم",
+      "موجة كهرومغناطيسية",
+      "فوتون",
+      "كوارك",
+      "إلكترون",
+      "طاقة كامنة",
+      "مجرة حلزونية",
+      "انزياح أحمر",
+      "توازن ديناميكي"
+    ],
+    "english": [
+      "SINGULARITY",
+      "EVENT HORIZON",
+      "PHOTON RING",
+      "ACCRETION DISK",
+      "GRAVITATIONAL LENS",
+      "NEBULA",
+      "QUANTUM FIELD",
+      "QUARK",
+      "ENTROPY",
+      "ORBITAL",
+      "RELATIVITY",
+      "SPACETIME",
+      "ELECTRON",
+      "ANGULAR MOMENTUM",
+      "DOPPLER SHIFT",
+      "NUCLEUS"
+    ],
+    "code": [
+      "const g = G * M / (r * r);",
+      "vec3 p = ro + rd * t;",
+      "while (r > rs) { bend(); }",
+      "vel = normalize(vel - acc);",
+      "float fov = mix(55.0, 84.0, k);",
+      "orbit(theta + omega * dt);",
+      "return vec4(col * glow, 1.0);",
+      "mat2 rot(float a);",
+      "float r = length(pos.xz);",
+      "if (r < 0.92) break;",
+      "energy = h * freq;",
+      "psi(x, t) = exp(i * k * x);"
+    ]
+  }
 }
