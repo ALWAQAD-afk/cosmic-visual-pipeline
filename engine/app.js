@@ -119,9 +119,9 @@ function seeded(i, salt = 1.0) {
 const dummy = new THREE.Object3D();
 const tmpColor = new THREE.Color();
 
-// ---------------- LAYER 1: COSMIC WORD SPHERE & IRIS (4,500 words) ----------------
-const SPHERE_COUNT = 4500;
-const sphereLayer = createWordLayer(SPHERE_COUNT, [1.85, 0.92]);
+// ---------------- LAYER 1: COSMIC WORD SPHERE & IRIS (2,400 words) ----------------
+const SPHERE_COUNT = 2400;
+const sphereLayer = createWordLayer(SPHERE_COUNT, [2.25, 1.12]);
 const sphereData = [];
 for (let i = 0; i < SPHERE_COUNT; i++) {
   const shell = i % 3;
@@ -144,9 +144,9 @@ for (let i = 0; i < SPHERE_COUNT; i++) {
 }
 scene.add(sphereLayer.mesh);
 
-// ---------------- LAYER 2: HIGH-SPEED CODE TUNNEL (5,500 words) ----------------
-const TUNNEL_COUNT = 5500;
-const tunnelLayer = createWordLayer(TUNNEL_COUNT, [2.1, 1.05]);
+// ---------------- LAYER 2: HIGH-SPEED CODE TUNNEL (3,000 words) ----------------
+const TUNNEL_COUNT = 3000;
+const tunnelLayer = createWordLayer(TUNNEL_COUNT, [2.45, 1.22]);
 const tunnelData = [];
 for (let i = 0; i < TUNNEL_COUNT; i++) {
   const angle = seeded(i, 2) * Math.PI * 2;
@@ -167,7 +167,7 @@ for (let i = 0; i < TUNNEL_COUNT; i++) {
 }
 scene.add(tunnelLayer.mesh);
 
-// ---------------- LAYER 3: TYPOGRAPHIC BLACK HOLE (8,000 words + Lensing Halo) ----------------
+// ---------------- LAYER 3: TYPOGRAPHIC BLACK HOLE (4,500 words + Lensing Halo) ----------------
 const bhQuadMat = new THREE.ShaderMaterial({
   transparent: true,
   depthWrite: false,
@@ -204,8 +204,8 @@ const bhQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bhQuadMat);
 bhQuad.frustumCulled = false;
 scene.add(bhQuad);
 
-const BH_COUNT = 8000;
-const bhLayer = createWordLayer(BH_COUNT, [1.55, 0.78]);
+const BH_COUNT = 4500;
+const bhLayer = createWordLayer(BH_COUNT, [1.85, 0.92]);
 const bhData = [];
 for (let i = 0; i < BH_COUNT; i++) {
   const tNorm = Math.pow(seeded(i, 7), 0.75);
@@ -229,9 +229,9 @@ for (let i = 0; i < BH_COUNT; i++) {
 }
 scene.add(bhLayer.mesh);
 
-// ---------------- LAYER 4: QUANTUM ATOM WORD ORBITALS (5,000 words) ----------------
-const ATOM_COUNT = 5000;
-const atomLayer = createWordLayer(ATOM_COUNT, [1.35, 0.68]);
+// ---------------- LAYER 4: QUANTUM ATOM WORD ORBITALS (2,600 words) ----------------
+const ATOM_COUNT = 2600;
+const atomLayer = createWordLayer(ATOM_COUNT, [1.65, 0.82]);
 const atomData = [];
 const numRings = 6;
 for (let i = 0; i < ATOM_COUNT; i++) {
@@ -302,8 +302,10 @@ function renderAtTime(t) {
     camera.lookAt(0, 0, 0);
   }
 
+  // Cull inactive layers completely to save CPU/GPU work
+  sphereLayer.mesh.visible = wSphere > 0.001;
   sphereLayer.mat.uniforms.uOpacity.value = wSphere;
-  if (wSphere > 0.001) {
+  if (sphereLayer.mesh.visible) {
     for (let i = 0; i < SPHERE_COUNT; i++) {
       const d = sphereData[i];
       const th = d.theta + time * d.speed;
@@ -320,8 +322,9 @@ function renderAtTime(t) {
     sphereLayer.mesh.instanceMatrix.needsUpdate = true;
   }
 
+  tunnelLayer.mesh.visible = wTunnel > 0.001;
   tunnelLayer.mat.uniforms.uOpacity.value = wTunnel;
-  if (wTunnel > 0.001) {
+  if (tunnelLayer.mesh.visible) {
     for (let i = 0; i < TUNNEL_COUNT; i++) {
       const d = tunnelData[i];
       const zLoop = ((d.z + time * d.speed) % 65.0) - 55.0;
@@ -335,11 +338,13 @@ function renderAtTime(t) {
     tunnelLayer.mesh.instanceMatrix.needsUpdate = true;
   }
 
+  bhQuad.visible = wBH > 0.001;
+  bhLayer.mesh.visible = wBH > 0.001;
   bhQuadMat.uniforms.uTime.value = time;
   bhQuadMat.uniforms.uOpacity.value = wBH;
   bhQuadMat.uniforms.uProgress.value = THREE.MathUtils.clamp((time - 15.0) / 9.5, 0, 1);
   bhLayer.mat.uniforms.uOpacity.value = wBH;
-  if (wBH > 0.001) {
+  if (bhLayer.mesh.visible) {
     const tilt = 0.28;
     for (let i = 0; i < BH_COUNT; i++) {
       const d = bhData[i];
@@ -358,10 +363,12 @@ function renderAtTime(t) {
     bhLayer.mesh.instanceMatrix.needsUpdate = true;
   }
 
+  atomLayer.mesh.visible = wAtom > 0.001;
+  coreGlow.visible = wAtom > 0.001;
   atomLayer.mat.uniforms.uOpacity.value = wAtom;
   coreGlowMat.opacity = wAtom * (0.75 + 0.2 * Math.sin(time * 7.0));
   coreGlow.scale.setScalar(1.0 + 0.12 * Math.sin(time * 7.0));
-  if (wAtom > 0.001) {
+  if (atomLayer.mesh.visible) {
     const qEuler = new THREE.Euler();
     const posVec = new THREE.Vector3();
     for (let i = 0; i < ATOM_COUNT; i++) {

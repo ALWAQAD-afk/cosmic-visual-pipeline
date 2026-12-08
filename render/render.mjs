@@ -74,7 +74,7 @@ async function main() {
   const fps = opts.fps || sceneCfg.fps || 60;
   const width = opts.width || sceneCfg.width || 1920;
   const height = opts.height || sceneCfg.height || 1080;
-  const duration = sceneCfg.duration || 30;
+  const duration = sceneCfg.duration || 32;
 
   const totalFrames = Math.round(duration * fps);
   const perShard = Math.ceil(totalFrames / opts.shards);
@@ -114,7 +114,7 @@ async function main() {
   const ffmpeg = spawn('ffmpeg', [
     '-y',
     '-f', 'image2pipe',
-    '-vcodec', 'png',
+    '-vcodec', 'mjpeg',
     '-r', String(fps),
     '-i', '-',
     '-c:v', 'libx264',
@@ -133,8 +133,8 @@ async function main() {
   for (let f = startFrame; f < endFrame; f++) {
     const t = f / fps;
     await page.evaluate((timeSec) => window.__RENDER_FRAME__(timeSec), t);
-    const pngBuffer = await page.screenshot({ type: 'png' });
-    if (!ffmpeg.stdin.write(pngBuffer)) {
+    const frameBuf = await page.screenshot({ type: 'jpeg', quality: 95 });
+    if (!ffmpeg.stdin.write(frameBuf)) {
       await new Promise((r) => ffmpeg.stdin.once('drain', r));
     }
     const done = f - startFrame + 1;
