@@ -19,7 +19,7 @@ on:
       resolution:
         description: 'Resolution (WIDTHxHEIGHT)'
         required: true
-        default: '1920x1080'
+        default: '1280x720'
         type: choice
         options:
           - '1920x1080'
