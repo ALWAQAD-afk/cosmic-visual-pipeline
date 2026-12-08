@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execSync } from 'node:child_process';
 import { chromium } from 'playwright';
 
 function parseArgs(argv) {
@@ -65,6 +65,12 @@ async function main() {
   const sceneFile = path.resolve(rootDir, opts.scene);
   const sceneCfg = JSON.parse(fs.readFileSync(sceneFile, 'utf8'));
 
+  try {
+    execSync('ffmpeg -version', { stdio: 'ignore' });
+  } catch {
+    throw new Error('FFmpeg is not installed or not in PATH. Install ffmpeg before rendering.');
+  }
+
   const fps = opts.fps || sceneCfg.fps || 60;
   const width = opts.width || sceneCfg.width || 1920;
   const height = opts.height || sceneCfg.height || 1080;
@@ -88,14 +94,19 @@ async function main() {
   if (opts.gpu === 'egl') {
     glArgs.push('--use-gl=angle', '--use-angle=egl');
   } else if (opts.gpu === 'swiftshader') {
-    glArgs.push('--use-gl=angle', '--use-angle=swiftshader');
+    glArgs.push('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
   }
 
   const browser = await chromium.launch({ headless: true, args: glArgs });
   const page = await browser.newPage({ viewport: { width, height } });
+  page.on('pageerror', (err) => console.error('[PAGE ERROR]', err));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') console.error('[CONSOLE ERROR]', msg.text());
+  });
+
   const targetUrl = `${url}/engine/index.html?headless=1&scene=/${opts.scene}&width=${width}&height=${height}`;
   await page.goto(targetUrl, { waitUntil: 'networkidle' });
-  await page.waitForFunction(() => typeof window.__RENDER_FRAME__ === 'function');
+  await page.waitForFunction(() => typeof window.__RENDER_FRAME__ === 'function', { timeout: 30000 });
 
   const outDir = path.dirname(path.resolve(rootDir, opts.out));
   fs.mkdirSync(outDir, { recursive: true });
@@ -112,6 +123,11 @@ async function main() {
     '-preset', 'fast',
     opts.out
   ], { stdio: ['pipe', 'inherit', 'inherit'] });
+
+  ffmpeg.on('error', (err) => {
+    console.error('[FFMPEG SPAWN ERROR]', err);
+    process.exit(1);
+  });
 
   const shardCount = endFrame - startFrame;
   for (let f = startFrame; f < endFrame; f++) {
