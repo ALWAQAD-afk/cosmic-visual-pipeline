@@ -70,7 +70,7 @@ jobs:
       - name: Install dependencies & Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-noto-core
           npm ci
           npx playwright install chromium --with-deps
 
@@ -121,7 +121,20 @@ jobs:
         run: |
           mkdir -p dist
           ls -1v shards/shard_*.mp4 | sed "s/^/file '/;s/$/'/" > concat.txt
-          ffmpeg -y -f concat -safe 0 -i concat.txt -c copy dist/final.mp4
+          ffmpeg -y -f concat -safe 0 -i concat.txt -c copy dist/silent.mp4
+
+
+      - name: Generate SFX
+        run: |
+          python3 audio/generate_sfx.py \
+            --scene "${{ inputs.scene }}" \
+            --out dist/sfx.wav
+
+
+      - name: Mux SFX with video
+        run: |
+          ffmpeg -y -i dist/silent.mp4 -i dist/sfx.wav \
+            -c:v copy -c:a aac -b:a 192k -shortest dist/final.mp4
 
 
       - name: Upload final video
@@ -129,3 +142,28 @@ jobs:
         with:
           name: final-video
           path: dist/final.mp4
+
+
+  release:
+    needs: merge
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download final video
+        uses: actions/download-artifact@v4
+        with:
+          name: final-video
+          path: dist
+
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: render-${{ github.run_number }}
+          name: "Cosmic Render #${{ github.run_number }}"
+          body: |
+            Scene: `${{ inputs.scene }}`
+            FPS: ${{ inputs.fps }} · Resolution: ${{ inputs.resolution }} · Shards: ${{ inputs.shards }}
+          files: dist/final.mp4
+
