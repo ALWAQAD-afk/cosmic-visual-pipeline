@@ -1,0 +1,123 @@
+name: Render Cosmic Video (Matrix Sharding)
+
+
+on:
+  workflow_dispatch:
+    inputs:
+      scene:
+        description: 'Path to scene JSON'
+        required: true
+        default: 'scenes/cosmic_journey.json'
+      fps:
+        description: 'Frames per second (30 for fast draft, 60 for final)'
+        required: true
+        default: '30'
+        type: choice
+        options:
+          - '30'
+          - '60'
+      resolution:
+        description: 'Resolution (WIDTHxHEIGHT)'
+        required: true
+        default: '1920x1080'
+        type: choice
+        options:
+          - '1920x1080'
+          - '1080x1920'
+          - '1280x720'
+      shards:
+        description: 'Parallel GitHub runners (1 to 8)'
+        required: true
+        default: '6'
+
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      width: ${{ steps.parse-res.outputs.width }}
+      height: ${{ steps.parse-res.outputs.height }}
+    steps:
+      - id: set-matrix
+        run: |
+          MATRIX=$(python3 -c "import json,sys; print(json.dumps(list(range(int('${{ inputs.shards }}')))))")
+          echo "matrix=$MATRIX" >> $GITHUB_OUTPUT
+      - id: parse-res
+        run: |
+          IFS='x' read -r W H <<< "${{ inputs.resolution }}"
+          echo "width=$W" >> $GITHUB_OUTPUT
+          echo "height=$H" >> $GITHUB_OUTPUT
+
+
+  render-shards:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+
+      - name: Install dependencies & Chromium
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+
+
+      - name: Render shard ${{ matrix.shard }}
+        run: |
+          node render/render.mjs \
+            --scene "${{ inputs.scene }}" \
+            --fps "${{ inputs.fps }}" \
+            --width "${{ needs.plan.outputs.width }}" \
+            --height "${{ needs.plan.outputs.height }}" \
+            --shard "${{ matrix.shard }}" \
+            --shards "${{ inputs.shards }}" \
+            --gpu swiftshader \
+            --out "out/shard_${{ matrix.shard }}.mp4"
+
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out/shard_${{ matrix.shard }}.mp4
+          if-no-files-found: ignore
+
+
+  merge:
+    needs: render-shards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+
+      - name: Download all shards
+        uses: actions/download-artifact@v4
+        with:
+          path: shards
+          pattern: shard-*
+          merge-multiple: true
+
+
+      - name: Concatenate shards with FFmpeg
+        run: |
+          mkdir -p dist
+          ls -1v shards/shard_*.mp4 | sed "s/^/file '/;s/$/'/" > concat.txt
+          ffmpeg -y -f concat -safe 0 -i concat.txt -c copy dist/final.mp4
+
+
+      - name: Upload final video
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: dist/final.mp4
