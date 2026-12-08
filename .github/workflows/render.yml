@@ -69,6 +69,8 @@ jobs:
 
       - name: Install dependencies & Chromium
         run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
           npm ci
           npx playwright install chromium --with-deps
 
@@ -107,6 +109,12 @@ jobs:
           path: shards
           pattern: shard-*
           merge-multiple: true
+
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
 
 
       - name: Concatenate shards with FFmpeg
