@@ -161,22 +161,41 @@ async function shutdown(code, reason, patch) {
 }
 
 function buildGpuCandidates(gpuMode, requireGpu) {
-  const base = ['--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox', '--disable-dev-shm-usage'];
+  const base = [
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage'
+  ];
   const catalog = {
     'chromium-vulkan': {
       name: 'chromium-vulkan',
       launch: {
         channel: 'chromium',
         headless: true,
-        args: [...base, '--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-gpu-sandbox']
+        args: [
+          ...base,
+          '--use-gl=angle',
+          '--use-angle=vulkan',
+          '--enable-features=Vulkan',
+          '--disable-vulkan-surface',
+          '--disable-gpu-sandbox'
+        ]
       }
     },
-    'chromium-egl': {
-      name: 'chromium-egl',
+    'shell-vulkan': {
+      name: 'shell-vulkan',
       launch: {
-        channel: 'chromium',
         headless: true,
-        args: [...base, '--use-gl=angle', '--use-angle=egl', '--disable-gpu-sandbox']
+        args: [
+          ...base,
+          '--use-gl=angle',
+          '--use-angle=vulkan',
+          '--enable-features=Vulkan',
+          '--disable-vulkan-surface',
+          '--disable-gpu-sandbox'
+        ]
       }
     },
     'chromium-gl-egl': {
@@ -187,11 +206,20 @@ function buildGpuCandidates(gpuMode, requireGpu) {
         args: [...base, '--use-gl=angle', '--use-angle=gl-egl', '--disable-gpu-sandbox']
       }
     },
-    'shell-egl': {
-      name: 'shell-egl',
+    'chromium-gles-egl': {
+      name: 'chromium-gles-egl',
       launch: {
+        channel: 'chromium',
         headless: true,
-        args: [...base, '--use-gl=angle', '--use-angle=egl', '--disable-gpu-sandbox']
+        args: [...base, '--use-gl=angle', '--use-angle=gles-egl', '--disable-gpu-sandbox']
+      }
+    },
+    'chromium-egl': {
+      name: 'chromium-egl',
+      launch: {
+        channel: 'chromium',
+        headless: true,
+        args: [...base, '--use-gl=egl', '--disable-gpu-sandbox']
       }
     },
     swiftshader: {
@@ -208,23 +236,28 @@ function buildGpuCandidates(gpuMode, requireGpu) {
   };
 
   if (catalog[gpuMode]) return [catalog[gpuMode]];
+  const hwOrder = [
+    catalog['chromium-vulkan'],
+    catalog['shell-vulkan'],
+    catalog['chromium-gl-egl'],
+    catalog['chromium-gles-egl'],
+    catalog['chromium-egl']
+  ];
   if (gpuMode === 'vulkan') {
-    return requireGpu
-      ? [catalog['chromium-vulkan'], catalog['chromium-egl'], catalog['chromium-gl-egl'], catalog['shell-egl']]
-      : [catalog['chromium-vulkan']];
+    return requireGpu ? hwOrder : [catalog['chromium-vulkan'], catalog['shell-vulkan']];
   }
   if (gpuMode === 'gl-egl') {
     return requireGpu
-      ? [catalog['chromium-gl-egl'], catalog['chromium-vulkan'], catalog['chromium-egl'], catalog['shell-egl']]
+      ? [catalog['chromium-gl-egl'], ...hwOrder.filter((c) => c.name !== 'chromium-gl-egl')]
       : [catalog['chromium-gl-egl']];
   }
   if (gpuMode === 'egl') {
     return requireGpu
-      ? [catalog['chromium-egl'], catalog['chromium-vulkan'], catalog['chromium-gl-egl'], catalog['shell-egl']]
-      : [catalog['chromium-egl'], catalog['shell-egl']];
+      ? [catalog['chromium-gl-egl'], catalog['chromium-gles-egl'], catalog['chromium-egl'], catalog['chromium-vulkan'], catalog['shell-vulkan']]
+      : [catalog['chromium-gl-egl'], catalog['chromium-egl']];
   }
   if (gpuMode === 'auto-gpu') {
-    return [catalog['chromium-vulkan'], catalog['chromium-egl'], catalog['chromium-gl-egl'], catalog['shell-egl']];
+    return hwOrder;
   }
   return [catalog.auto];
 }
@@ -248,6 +281,7 @@ async function probeWebGL(page) {
 
 async function launchBrowserWithProbe(opts, targetUrl, width, height) {
   const candidates = buildGpuCandidates(opts.gpu, opts.requireGpu);
+  const probeLog = [];
   let lastResult = null;
   let lastError = null;
 
@@ -269,9 +303,10 @@ async function launchBrowserWithProbe(opts, targetUrl, width, height) {
       await page.goto(targetUrl, { waitUntil: 'networkidle' });
       await page.waitForFunction(() => typeof window.__RENDER_FRAME__ === 'function', { timeout: 120000 });
       const { webgl, software } = await probeWebGL(page);
+      probeLog.push({ backend: candidate.name, ok: webgl.ok, software, renderer: webgl.renderer });
 
       if (!opts.requireGpu || !software || isLast) {
-        return { browser, page, webgl, software, backend: candidate.name };
+        return { browser, page, webgl, software, backend: candidate.name, probeLog };
       }
 
       console.log(`[GPU PROBE] ${candidate.name} fell back to software (${webgl.renderer}); trying next...`);
@@ -280,18 +315,22 @@ async function launchBrowserWithProbe(opts, targetUrl, width, height) {
       browser = null;
     } catch (err) {
       lastError = err;
-      console.error(`[GPU PROBE] ${candidate.name} failed:`, err.message || err);
+      const msg = String((err && err.message) || err).split('\n')[0];
+      probeLog.push({ backend: candidate.name, ok: false, software: true, error: msg });
+      console.error(`[GPU PROBE] ${candidate.name} failed:`, msg);
       if (browser) {
         try { await browser.close(); } catch { /* ignore */ }
       }
       if (isLast) {
         if (lastResult) {
-          return { browser: null, page: null, ...lastResult };
+          return { browser: null, page: null, ...lastResult, probeLog };
         }
+        state.stats.probeLog = probeLog;
         throw lastError;
       }
     }
   }
+  state.stats.probeLog = probeLog;
   throw lastError || new Error('No Chromium GPU backend succeeded');
 }
 
@@ -367,10 +406,10 @@ async function main() {
 
   const targetUrl = `${url}/engine/index.html?headless=1&scene=/${opts.scene}&width=${width}&height=${height}`;
   const launched = await launchBrowserWithProbe(opts, targetUrl, width, height);
-  const { browser, page, webgl, software, backend } = launched;
+  const { browser, page, webgl, software, backend, probeLog } = launched;
   browserRef = browser;
 
-  Object.assign(state.stats, { gpuBackend: backend, webgl: { ...webgl, software } });
+  Object.assign(state.stats, { gpuBackend: backend, probeLog, webgl: { ...webgl, software } });
 
   console.log(`[WEBGL] Backend: ${backend} | Vendor: ${webgl.vendor} | Renderer: ${webgl.renderer}`);
   console.log(`[WEBGL] Version: ${webgl.version} | software=${software}`);
