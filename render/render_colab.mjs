@@ -160,6 +160,100 @@ async function shutdown(code, reason, patch) {
   process.exit(code);
 }
 
+function findNvidiaLib(prefixes) {
+  const dirs = ['/usr/lib64-nvidia', '/usr/lib/x86_64-linux-gnu', '/usr/local/nvidia/lib64', '/usr/lib'];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const prefix of prefixes) {
+      const exact = path.join(dir, `${prefix}.0`);
+      if (fs.existsSync(exact)) return exact;
+      const bare = path.join(dir, prefix);
+      if (fs.existsSync(bare)) return bare;
+    }
+    try {
+      const entries = fs.readdirSync(dir);
+      for (const prefix of prefixes) {
+        const match = entries.find((e) => e.startsWith(prefix));
+        if (match) return path.join(dir, match);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+function writeIcdFile(preferredPath, fallbackPath, content) {
+  for (const target of [preferredPath, fallbackPath]) {
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+      return target;
+    } catch {
+      /* try fallback */
+    }
+  }
+  return null;
+}
+
+function prepareNvidiaGraphicsEnv() {
+  const env = { ...process.env };
+  const eglLib = findNvidiaLib(['libEGL_nvidia.so']);
+  const glxLib = findNvidiaLib(['libGLX_nvidia.so', 'libvulkan_nvidia.so']);
+  const info = { eglLib, glxLib, eglIcd: null, vkIcd: null };
+
+  const libDirs = new Set();
+  if (eglLib) libDirs.add(path.dirname(eglLib));
+  if (glxLib) libDirs.add(path.dirname(glxLib));
+  if (libDirs.size > 0) {
+    const extra = [...libDirs].join(':');
+    env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH ? `${extra}:${env.LD_LIBRARY_PATH}` : extra;
+  }
+
+  if (eglLib) {
+    const eglJson = JSON.stringify(
+      { file_format_version: '1.0.0', ICD: { library_path: eglLib } },
+      null,
+      2
+    ) + '\n';
+    const eglIcd = writeIcdFile(
+      '/usr/share/glvnd/egl_vendor.d/10_nvidia.json',
+      '/tmp/10_nvidia.json',
+      eglJson
+    );
+    if (eglIcd) {
+      env.__EGL_VENDOR_LIBRARY_FILENAMES = eglIcd;
+      info.eglIcd = eglIcd;
+    }
+  }
+
+  const vkLib = glxLib || eglLib;
+  if (vkLib) {
+    const existingVk = ['/usr/share/vulkan/icd.d/nvidia_icd.json', '/etc/vulkan/icd.d/nvidia_icd.json']
+      .find((p) => fs.existsSync(p));
+    let vkIcd = existingVk || null;
+    if (!vkIcd) {
+      const vkJson = JSON.stringify(
+        { file_format_version: '1.0.0', ICD: { library_path: vkLib, api_version: '1.3.0' } },
+        null,
+        2
+      ) + '\n';
+      vkIcd = writeIcdFile(
+        '/usr/share/vulkan/icd.d/nvidia_icd.json',
+        '/tmp/nvidia_icd.json',
+        vkJson
+      );
+    }
+    if (vkIcd) {
+      env.VK_ICD_FILENAMES = vkIcd;
+      env.VK_DRIVER_FILES = vkIcd;
+      info.vkIcd = vkIcd;
+    }
+  }
+
+  return { env, info };
+}
+
 function buildGpuCandidates(gpuMode, requireGpu) {
   const base = [
     '--enable-webgl',
@@ -168,6 +262,7 @@ function buildGpuCandidates(gpuMode, requireGpu) {
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage'
   ];
+  const hwBase = [...base, '--disable-gpu-sandbox', '--disable-software-rasterizer'];
   const catalog = {
     'chromium-vulkan': {
       name: 'chromium-vulkan',
@@ -175,12 +270,11 @@ function buildGpuCandidates(gpuMode, requireGpu) {
         channel: 'chromium',
         headless: true,
         args: [
-          ...base,
+          ...hwBase,
           '--use-gl=angle',
           '--use-angle=vulkan',
           '--enable-features=Vulkan',
-          '--disable-vulkan-surface',
-          '--disable-gpu-sandbox'
+          '--disable-vulkan-surface'
         ]
       }
     },
@@ -189,12 +283,11 @@ function buildGpuCandidates(gpuMode, requireGpu) {
       launch: {
         headless: true,
         args: [
-          ...base,
+          ...hwBase,
           '--use-gl=angle',
           '--use-angle=vulkan',
           '--enable-features=Vulkan',
-          '--disable-vulkan-surface',
-          '--disable-gpu-sandbox'
+          '--disable-vulkan-surface'
         ]
       }
     },
@@ -203,7 +296,7 @@ function buildGpuCandidates(gpuMode, requireGpu) {
       launch: {
         channel: 'chromium',
         headless: true,
-        args: [...base, '--use-gl=angle', '--use-angle=gl-egl', '--disable-gpu-sandbox']
+        args: [...hwBase, '--use-gl=angle', '--use-angle=gl-egl']
       }
     },
     'chromium-gles-egl': {
@@ -211,7 +304,7 @@ function buildGpuCandidates(gpuMode, requireGpu) {
       launch: {
         channel: 'chromium',
         headless: true,
-        args: [...base, '--use-gl=angle', '--use-angle=gles-egl', '--disable-gpu-sandbox']
+        args: [...hwBase, '--use-gl=angle', '--use-angle=gles-egl']
       }
     },
     'chromium-egl': {
@@ -219,7 +312,7 @@ function buildGpuCandidates(gpuMode, requireGpu) {
       launch: {
         channel: 'chromium',
         headless: true,
-        args: [...base, '--use-gl=egl', '--disable-gpu-sandbox']
+        args: [...hwBase, '--use-gl=egl']
       }
     },
     swiftshader: {
@@ -281,6 +374,15 @@ async function probeWebGL(page) {
 
 async function launchBrowserWithProbe(opts, targetUrl, width, height) {
   const candidates = buildGpuCandidates(opts.gpu, opts.requireGpu);
+  const useNvidiaEnv = opts.gpu !== 'swiftshader';
+  const { env: gpuEnv, info: gpuEnvInfo } = useNvidiaEnv
+    ? prepareNvidiaGraphicsEnv()
+    : { env: { ...process.env }, info: null };
+  if (gpuEnvInfo) {
+    state.stats.gpuEnv = gpuEnvInfo;
+    console.log(`[GPU ENV] eglLib=${gpuEnvInfo.eglLib || 'none'} glxLib=${gpuEnvInfo.glxLib || 'none'} eglIcd=${gpuEnvInfo.eglIcd || 'none'} vkIcd=${gpuEnvInfo.vkIcd || 'none'}`);
+  }
+
   const probeLog = [];
   let lastResult = null;
   let lastError = null;
@@ -293,7 +395,7 @@ async function launchBrowserWithProbe(opts, targetUrl, width, height) {
       if (candidates.length > 1) {
         console.log(`[GPU PROBE] trying backend ${candidate.name} (${i + 1}/${candidates.length})...`);
       }
-      browser = await chromium.launch(candidate.launch);
+      browser = await chromium.launch({ ...candidate.launch, env: gpuEnv });
       const page = await browser.newPage({ viewport: { width, height } });
       page.on('pageerror', (err) => console.error('[PAGE ERROR]', err));
       page.on('console', (msg) => {
