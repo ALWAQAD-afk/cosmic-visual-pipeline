@@ -411,9 +411,6 @@ function renderAtTime(t) {
   }
 
   composer.render();
-  if (isHeadless) {
-    renderer.getContext().finish();
-  }
 }
 
 window.__RENDER_FRAME__ = (timeSec) => {
@@ -422,11 +419,16 @@ window.__RENDER_FRAME__ = (timeSec) => {
 
 window.__WEBGL_INFO__ = () => {
   const gl = renderer.getContext();
-  if (!gl) return { ok: false, vendor: 'none', renderer: 'none', version: 'none' };
+  if (!gl || gl.isContextLost()) {
+    return { ok: false, vendor: 'lost', renderer: 'context_lost', version: 'none' };
+  }
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
   const vendor = debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
   const rend = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
   const version = gl.getParameter(gl.VERSION);
+  if (!rend || String(rend) === 'null') {
+    return { ok: false, vendor: String(vendor), renderer: String(rend), version: String(version) };
+  }
   return { ok: true, vendor: String(vendor), renderer: String(rend), version: String(version) };
 };
 

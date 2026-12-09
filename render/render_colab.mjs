@@ -330,11 +330,11 @@ function buildGpuCandidates(gpuMode, requireGpu) {
 
   if (catalog[gpuMode]) return [catalog[gpuMode]];
   const hwOrder = [
-    catalog['chromium-vulkan'],
-    catalog['shell-vulkan'],
     catalog['chromium-gl-egl'],
     catalog['chromium-gles-egl'],
-    catalog['chromium-egl']
+    catalog['chromium-egl'],
+    catalog['chromium-vulkan'],
+    catalog['shell-vulkan']
   ];
   if (gpuMode === 'vulkan') {
     return requireGpu ? hwOrder : [catalog['chromium-vulkan'], catalog['shell-vulkan']];
@@ -415,14 +415,33 @@ async function launchBrowserWithProbe(opts, targetUrl, width, height) {
       await page.goto(targetUrl, { waitUntil: 'networkidle' });
       await page.waitForFunction(() => typeof window.__RENDER_FRAME__ === 'function', { timeout: 120000 });
       const { webgl, software } = await probeWebGL(page);
-      probeLog.push({ backend: candidate.name, ok: webgl.ok, software, renderer: webgl.renderer });
+      let engineDiag = null;
+      try {
+        engineDiag = await page.evaluate(() => (typeof window.__ENGINE_DIAG__ === 'function' ? window.__ENGINE_DIAG__() : null));
+      } catch (diagErr) {
+        engineDiag = { error: String((diagErr && diagErr.message) || diagErr) };
+      }
+      const contextOk = !engineDiag || (!engineDiag.contextLostAfter && engineDiag.glErrorAfter === 0);
+      const renderedOk = !engineDiag || (typeof engineDiag.litCenterPixelsAt3s !== 'number' || engineDiag.litCenterPixelsAt3s > 0);
+      const healthy = webgl.ok && (!opts.requireGpu || !software) && contextOk && renderedOk;
 
-      if (!opts.requireGpu || !software || isLast) {
-        return { browser, page, webgl, software, backend: candidate.name, probeLog, consoleErrors };
+      probeLog.push({
+        backend: candidate.name,
+        ok: webgl.ok,
+        software,
+        contextLost: engineDiag ? Boolean(engineDiag.contextLostAfter) : false,
+        litAt3s: engineDiag ? engineDiag.litCenterPixelsAt3s : null,
+        renderer: webgl.renderer
+      });
+
+      if (healthy || isLast) {
+        return { browser, page, webgl, software, backend: candidate.name, probeLog, consoleErrors, engineDiag };
       }
 
-      console.log(`[GPU PROBE] ${candidate.name} fell back to software (${webgl.renderer}); trying next...`);
-      lastResult = { webgl, software, backend: candidate.name, consoleErrors };
+      console.log(
+        `[GPU PROBE] ${candidate.name} rejected (software=${software}, contextOk=${contextOk}, renderedOk=${renderedOk}, renderer=${webgl.renderer}); trying next...`
+      );
+      lastResult = { webgl, software, backend: candidate.name, consoleErrors, engineDiag };
       await browser.close();
       browser = null;
     } catch (err) {
@@ -518,17 +537,8 @@ async function main() {
 
   const targetUrl = `${url}/engine/index.html?headless=1&scene=/${opts.scene}&width=${width}&height=${height}`;
   const launched = await launchBrowserWithProbe(opts, targetUrl, width, height);
-  const { browser, page, webgl, software, backend, probeLog, consoleErrors = [] } = launched;
+  const { browser, page, webgl, software, backend, probeLog, consoleErrors = [], engineDiag = null } = launched;
   browserRef = browser;
-
-  let engineDiag = null;
-  if (page) {
-    try {
-      engineDiag = await page.evaluate(() => (typeof window.__ENGINE_DIAG__ === 'function' ? window.__ENGINE_DIAG__() : null));
-    } catch (err) {
-      engineDiag = { error: String((err && err.message) || err) };
-    }
-  }
 
   Object.assign(state.stats, { gpuBackend: backend, probeLog, engineDiag, consoleErrors, webgl: { ...webgl, software } });
 
@@ -538,8 +548,8 @@ async function main() {
     console.log(`[ENGINE DIAG] ${JSON.stringify(engineDiag)}`);
   }
 
-  if (opts.requireGpu && software) {
-    console.error(`[GPU GATE] refusing to render on a software/absent renderer: ${webgl.renderer}`);
+  if (opts.requireGpu && (software || !webgl.ok || (engineDiag && engineDiag.contextLostAfter))) {
+    console.error(`[GPU GATE] refusing to render on software/lost renderer: ${webgl.renderer}`);
     await shutdown(EXIT_GPU_GATE, 'gpu_gate', { framesRendered: 0 });
     return;
   }
