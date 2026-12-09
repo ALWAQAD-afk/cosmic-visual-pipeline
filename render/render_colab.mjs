@@ -357,6 +357,9 @@ function buildGpuCandidates(gpuMode, requireGpu) {
 
 async function probeWebGL(page) {
   const webgl = await page.evaluate(() => {
+    if (typeof window.__WEBGL_INFO__ === 'function') {
+      return window.__WEBGL_INFO__();
+    }
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
     if (!gl) return { ok: false, vendor: 'none', renderer: 'none', version: 'none' };
@@ -364,8 +367,6 @@ async function probeWebGL(page) {
     const vendor = debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
     const renderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
     const version = gl.getParameter(gl.VERSION);
-    const lose = gl.getExtension('WEBGL_lose_context');
-    if (lose) lose.loseContext();
     return { ok: true, vendor: String(vendor), renderer: String(renderer), version: String(version) };
   });
   const software = !webgl.ok || SOFTWARE_RENDERER.test(`${webgl.vendor} ${webgl.renderer}`);

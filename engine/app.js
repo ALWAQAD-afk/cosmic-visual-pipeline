@@ -420,24 +420,43 @@ window.__RENDER_FRAME__ = (timeSec) => {
   renderAtTime(timeSec);
 };
 
+window.__WEBGL_INFO__ = () => {
+  const gl = renderer.getContext();
+  if (!gl) return { ok: false, vendor: 'none', renderer: 'none', version: 'none' };
+  const debug = gl.getExtension('WEBGL_debug_renderer_info');
+  const vendor = debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+  const rend = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  const version = gl.getParameter(gl.VERSION);
+  return { ok: true, vendor: String(vendor), renderer: String(rend), version: String(version) };
+};
+
 window.__ENGINE_DIAG__ = () => {
   const gl = renderer.getContext();
+  const contextLostBefore = gl.isContextLost();
+  const glErrorBefore = contextLostBefore ? 37442 : gl.getError();
   renderAtTime(3.0);
-  const px = new Uint8Array(4 * 16 * 16);
-  const cx = Math.max(0, Math.floor(width / 2) - 8);
-  const cy = Math.max(0, Math.floor(height / 2) - 8);
+  const contextLostAfter = gl.isContextLost();
+  const glErrorAfter = contextLostAfter ? 37442 : gl.getError();
+  const px = new Uint8Array(4 * 64 * 64);
+  const cx = Math.max(0, Math.floor(width / 2) - 32);
+  const cy = Math.max(0, Math.floor(height / 2) - 32);
   let litCenterPixels = 0;
   try {
-    gl.readPixels(cx, cy, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i] > 12 || px[i + 1] > 12 || px[i + 2] > 12) litCenterPixels++;
+    if (!contextLostAfter) {
+      gl.readPixels(cx, cy, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i] > 12 || px[i + 1] > 12 || px[i + 2] > 12) litCenterPixels++;
+      }
     }
   } catch {
     litCenterPixels = -1;
   }
   return {
     atlasNonZeroSamples: wordAtlas.userData.nonZeroSamples ?? -1,
-    glError: gl.getError(),
+    contextLostBefore,
+    contextLostAfter,
+    glErrorBefore,
+    glErrorAfter,
     litCenterPixelsAt3s: litCenterPixels,
     sphereVisibleAt3s: sphereLayer.mesh.visible,
     sphereOpacityAt3s: sphereLayer.mat.uniforms.uOpacity.value
