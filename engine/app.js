@@ -75,6 +75,9 @@ function createWordLayer(count, baseScale = [2.2, 1.1]) {
       uRows: { value: ATLAS_ROWS }
     },
     vertexShader: `
+      #ifndef USE_INSTANCING
+        attribute mat4 instanceMatrix;
+      #endif
       attribute float aCell;
       attribute vec3 aColor;
       attribute float aAlpha;
@@ -119,7 +122,13 @@ function createWordLayer(count, baseScale = [2.2, 1.1]) {
 
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   mesh.frustumCulled = false;
-  return { mesh, aCell, aColor, aAlpha, mat };
+  return { mesh, geo, aCell, aColor, aAlpha, mat };
+}
+
+function markLayerAttrsDirty(layer) {
+  layer.geo.attributes.aCell.needsUpdate = true;
+  layer.geo.attributes.aColor.needsUpdate = true;
+  layer.geo.attributes.aAlpha.needsUpdate = true;
 }
 
 function seeded(i, salt = 1.0) {
@@ -153,6 +162,7 @@ for (let i = 0; i < SPHERE_COUNT; i++) {
 
   sphereData.push({ radius, phi, theta, speed: (shell % 2 === 0 ? 1 : -1) * (0.12 + shell * 0.06) });
 }
+markLayerAttrsDirty(sphereLayer);
 scene.add(sphereLayer.mesh);
 
 // ---------------- LAYER 2: HIGH-SPEED CODE TUNNEL (3,000 words) ----------------
@@ -176,6 +186,7 @@ for (let i = 0; i < TUNNEL_COUNT; i++) {
 
   tunnelData.push({ angle, radius, z, speed: 12.0 + seeded(i, 6) * 8.0 });
 }
+markLayerAttrsDirty(tunnelLayer);
 scene.add(tunnelLayer.mesh);
 
 // ---------------- LAYER 3: TYPOGRAPHIC BLACK HOLE (4,500 words + Lensing Halo) ----------------
@@ -238,6 +249,7 @@ for (let i = 0; i < BH_COUNT; i++) {
   const angVel = 2.8 / Math.pow(radius, 0.85);
   bhData.push({ radius, angle, yJitter, angVel });
 }
+markLayerAttrsDirty(bhLayer);
 scene.add(bhLayer.mesh);
 
 // ---------------- LAYER 4: QUANTUM ATOM WORD ORBITALS (2,600 words) ----------------
@@ -267,6 +279,7 @@ for (let i = 0; i < ATOM_COUNT; i++) {
     tiltY: ringIdx * 1.05
   });
 }
+markLayerAttrsDirty(atomLayer);
 scene.add(atomLayer.mesh);
 
 const coreGlowMat = new THREE.MeshBasicMaterial({
@@ -405,6 +418,30 @@ function renderAtTime(t) {
 
 window.__RENDER_FRAME__ = (timeSec) => {
   renderAtTime(timeSec);
+};
+
+window.__ENGINE_DIAG__ = () => {
+  const gl = renderer.getContext();
+  renderAtTime(3.0);
+  const px = new Uint8Array(4 * 16 * 16);
+  const cx = Math.max(0, Math.floor(width / 2) - 8);
+  const cy = Math.max(0, Math.floor(height / 2) - 8);
+  let litCenterPixels = 0;
+  try {
+    gl.readPixels(cx, cy, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i] > 12 || px[i + 1] > 12 || px[i + 2] > 12) litCenterPixels++;
+    }
+  } catch {
+    litCenterPixels = -1;
+  }
+  return {
+    atlasNonZeroSamples: wordAtlas.userData.nonZeroSamples ?? -1,
+    glError: gl.getError(),
+    litCenterPixelsAt3s: litCenterPixels,
+    sphereVisibleAt3s: sphereLayer.mesh.visible,
+    sphereOpacityAt3s: sphereLayer.mat.uniforms.uOpacity.value
+  };
 };
 
 if (!isHeadless) {

@@ -391,15 +391,24 @@ async function launchBrowserWithProbe(opts, targetUrl, width, height) {
     const candidate = candidates[i];
     const isLast = i === candidates.length - 1;
     let browser = null;
+    const consoleErrors = [];
     try {
       if (candidates.length > 1) {
         console.log(`[GPU PROBE] trying backend ${candidate.name} (${i + 1}/${candidates.length})...`);
       }
       browser = await chromium.launch({ ...candidate.launch, env: gpuEnv });
       const page = await browser.newPage({ viewport: { width, height } });
-      page.on('pageerror', (err) => console.error('[PAGE ERROR]', err));
+      page.on('pageerror', (err) => {
+        const text = String((err && err.message) || err);
+        if (consoleErrors.length < 30) consoleErrors.push(`[PAGE] ${text}`);
+        console.error('[PAGE ERROR]', err);
+      });
       page.on('console', (msg) => {
-        if (msg.type() === 'error') console.error('[CONSOLE ERROR]', msg.text());
+        if (msg.type() === 'error') {
+          const text = msg.text();
+          if (consoleErrors.length < 30) consoleErrors.push(`[CONSOLE] ${text}`);
+          console.error('[CONSOLE ERROR]', text);
+        }
       });
 
       await page.goto(targetUrl, { waitUntil: 'networkidle' });
@@ -408,11 +417,11 @@ async function launchBrowserWithProbe(opts, targetUrl, width, height) {
       probeLog.push({ backend: candidate.name, ok: webgl.ok, software, renderer: webgl.renderer });
 
       if (!opts.requireGpu || !software || isLast) {
-        return { browser, page, webgl, software, backend: candidate.name, probeLog };
+        return { browser, page, webgl, software, backend: candidate.name, probeLog, consoleErrors };
       }
 
       console.log(`[GPU PROBE] ${candidate.name} fell back to software (${webgl.renderer}); trying next...`);
-      lastResult = { webgl, software, backend: candidate.name };
+      lastResult = { webgl, software, backend: candidate.name, consoleErrors };
       await browser.close();
       browser = null;
     } catch (err) {
@@ -508,13 +517,25 @@ async function main() {
 
   const targetUrl = `${url}/engine/index.html?headless=1&scene=/${opts.scene}&width=${width}&height=${height}`;
   const launched = await launchBrowserWithProbe(opts, targetUrl, width, height);
-  const { browser, page, webgl, software, backend, probeLog } = launched;
+  const { browser, page, webgl, software, backend, probeLog, consoleErrors = [] } = launched;
   browserRef = browser;
 
-  Object.assign(state.stats, { gpuBackend: backend, probeLog, webgl: { ...webgl, software } });
+  let engineDiag = null;
+  if (page) {
+    try {
+      engineDiag = await page.evaluate(() => (typeof window.__ENGINE_DIAG__ === 'function' ? window.__ENGINE_DIAG__() : null));
+    } catch (err) {
+      engineDiag = { error: String((err && err.message) || err) };
+    }
+  }
+
+  Object.assign(state.stats, { gpuBackend: backend, probeLog, engineDiag, consoleErrors, webgl: { ...webgl, software } });
 
   console.log(`[WEBGL] Backend: ${backend} | Vendor: ${webgl.vendor} | Renderer: ${webgl.renderer}`);
   console.log(`[WEBGL] Version: ${webgl.version} | software=${software}`);
+  if (engineDiag) {
+    console.log(`[ENGINE DIAG] ${JSON.stringify(engineDiag)}`);
+  }
 
   if (opts.requireGpu && software) {
     console.error(`[GPU GATE] refusing to render on a software/absent renderer: ${webgl.renderer}`);
@@ -633,7 +654,7 @@ async function main() {
   await browser.close();
   server.close();
 
-  writeStats({ ok: true, reason: null, ...stats });
+  writeStats({ ok: true, reason: null, consoleErrors, ...stats });
   console.log(`Done: ${opts.out}`);
 }
 

@@ -59,12 +59,23 @@ export function createWordAtlas(termsConfig) {
     ctx.restore();
   }
 
+  let nonZeroPixels = 0;
+  try {
+    const sample = ctx.getImageData(0, 0, size, size).data;
+    for (let p = 3; p < sample.length; p += 64) {
+      if (sample[p] > 10) nonZeroPixels++;
+    }
+  } catch {
+    nonZeroPixels = -1;
+  }
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  texture.anisotropy = 4;
   texture.needsUpdate = true;
+  texture.userData.nonZeroSamples = nonZeroPixels;
 
   return texture;
 }
