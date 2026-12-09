@@ -118,18 +118,29 @@ function steadyAverage(times) {
 
 let ffmpegProc = null;
 let ffmpegClosed = false;
+let ffmpegExitCode = null;
+let ffmpegSignal = null;
+let ffmpegStdinError = null;
 let browserRef = null;
 let serverRef = null;
 
-async function finalizeFfmpeg() {
+async function finalizeFfmpeg(forceKill = false) {
   if (!ffmpegProc || ffmpegClosed) return;
   try {
     ffmpegProc.stdin.end();
   } catch {
     /* already closed */
   }
+  if (forceKill) {
+    try { ffmpegProc.kill('SIGKILL'); } catch { /* ignore */ }
+  }
   await new Promise((resolve) => {
-    const timer = setTimeout(resolve, 15000);
+    const timer = setTimeout(() => {
+      if (!ffmpegClosed) {
+        try { ffmpegProc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+      resolve();
+    }, forceKill ? 3000 : 30000);
     ffmpegProc.once('close', () => {
       clearTimeout(timer);
       resolve();
@@ -139,7 +150,7 @@ async function finalizeFfmpeg() {
 
 async function shutdown(code, reason, patch) {
   writeStats({ ok: false, reason, ...patch });
-  await finalizeFfmpeg();
+  await finalizeFfmpeg(true);
   if (browserRef) {
     try { await browserRef.close(); } catch { /* ignore */ }
   }
@@ -147,6 +158,141 @@ async function shutdown(code, reason, patch) {
     try { serverRef.close(); } catch { /* ignore */ }
   }
   process.exit(code);
+}
+
+function buildGpuCandidates(gpuMode, requireGpu) {
+  const base = ['--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox', '--disable-dev-shm-usage'];
+  const catalog = {
+    'chromium-vulkan': {
+      name: 'chromium-vulkan',
+      launch: {
+        channel: 'chromium',
+        headless: true,
+        args: [...base, '--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-gpu-sandbox']
+      }
+    },
+    'chromium-egl': {
+      name: 'chromium-egl',
+      launch: {
+        channel: 'chromium',
+        headless: true,
+        args: [...base, '--use-gl=angle', '--use-angle=egl', '--disable-gpu-sandbox']
+      }
+    },
+    'chromium-gl-egl': {
+      name: 'chromium-gl-egl',
+      launch: {
+        channel: 'chromium',
+        headless: true,
+        args: [...base, '--use-gl=angle', '--use-angle=gl-egl', '--disable-gpu-sandbox']
+      }
+    },
+    'shell-egl': {
+      name: 'shell-egl',
+      launch: {
+        headless: true,
+        args: [...base, '--use-gl=angle', '--use-angle=egl', '--disable-gpu-sandbox']
+      }
+    },
+    swiftshader: {
+      name: 'swiftshader',
+      launch: {
+        headless: true,
+        args: [...base, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+      }
+    },
+    auto: {
+      name: 'auto',
+      launch: { headless: true, args: base }
+    }
+  };
+
+  if (catalog[gpuMode]) return [catalog[gpuMode]];
+  if (gpuMode === 'vulkan') {
+    return requireGpu
+      ? [catalog['chromium-vulkan'], catalog['chromium-egl'], catalog['chromium-gl-egl'], catalog['shell-egl']]
+      : [catalog['chromium-vulkan']];
+  }
+  if (gpuMode === 'gl-egl') {
+    return requireGpu
+      ? [catalog['chromium-gl-egl'], catalog['chromium-vulkan'], catalog['chromium-egl'], catalog['shell-egl']]
+      : [catalog['chromium-gl-egl']];
+  }
+  if (gpuMode === 'egl') {
+    return requireGpu
+      ? [catalog['chromium-egl'], catalog['chromium-vulkan'], catalog['chromium-gl-egl'], catalog['shell-egl']]
+      : [catalog['chromium-egl'], catalog['shell-egl']];
+  }
+  if (gpuMode === 'auto-gpu') {
+    return [catalog['chromium-vulkan'], catalog['chromium-egl'], catalog['chromium-gl-egl'], catalog['shell-egl']];
+  }
+  return [catalog.auto];
+}
+
+async function probeWebGL(page) {
+  const webgl = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return { ok: false, vendor: 'none', renderer: 'none', version: 'none' };
+    const debug = gl.getExtension('WEBGL_debug_renderer_info');
+    const vendor = debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+    const renderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    const version = gl.getParameter(gl.VERSION);
+    const lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+    return { ok: true, vendor: String(vendor), renderer: String(renderer), version: String(version) };
+  });
+  const software = !webgl.ok || SOFTWARE_RENDERER.test(`${webgl.vendor} ${webgl.renderer}`);
+  return { webgl, software };
+}
+
+async function launchBrowserWithProbe(opts, targetUrl, width, height) {
+  const candidates = buildGpuCandidates(opts.gpu, opts.requireGpu);
+  let lastResult = null;
+  let lastError = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const isLast = i === candidates.length - 1;
+    let browser = null;
+    try {
+      if (candidates.length > 1) {
+        console.log(`[GPU PROBE] trying backend ${candidate.name} (${i + 1}/${candidates.length})...`);
+      }
+      browser = await chromium.launch(candidate.launch);
+      const page = await browser.newPage({ viewport: { width, height } });
+      page.on('pageerror', (err) => console.error('[PAGE ERROR]', err));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') console.error('[CONSOLE ERROR]', msg.text());
+      });
+
+      await page.goto(targetUrl, { waitUntil: 'networkidle' });
+      await page.waitForFunction(() => typeof window.__RENDER_FRAME__ === 'function', { timeout: 120000 });
+      const { webgl, software } = await probeWebGL(page);
+
+      if (!opts.requireGpu || !software || isLast) {
+        return { browser, page, webgl, software, backend: candidate.name };
+      }
+
+      console.log(`[GPU PROBE] ${candidate.name} fell back to software (${webgl.renderer}); trying next...`);
+      lastResult = { webgl, software, backend: candidate.name };
+      await browser.close();
+      browser = null;
+    } catch (err) {
+      lastError = err;
+      console.error(`[GPU PROBE] ${candidate.name} failed:`, err.message || err);
+      if (browser) {
+        try { await browser.close(); } catch { /* ignore */ }
+      }
+      if (isLast) {
+        if (lastResult) {
+          return { browser: null, page: null, ...lastResult };
+        }
+        throw lastError;
+      }
+    }
+  }
+  throw lastError || new Error('No Chromium GPU backend succeeded');
 }
 
 async function main() {
@@ -205,8 +351,8 @@ async function main() {
       throw new Error('--require-gpu cannot be combined with --gpu swiftshader');
     }
     if (opts.gpu === 'auto') {
-      opts.gpu = 'egl';
-      console.log('[GPU GATE] --require-gpu implies --gpu egl');
+      opts.gpu = 'auto-gpu';
+      console.log('[GPU GATE] --require-gpu implies --gpu auto-gpu');
     }
   }
 
@@ -219,42 +365,14 @@ async function main() {
   const { server, url } = await startStaticServer(rootDir);
   serverRef = server;
 
-  const glArgs = ['--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox', '--disable-dev-shm-usage'];
-  if (opts.gpu === 'egl') {
-    glArgs.push('--use-gl=angle', '--use-angle=egl', '--disable-gpu-sandbox');
-  } else if (opts.gpu === 'swiftshader') {
-    glArgs.push('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
-  }
-
-  const browser = await chromium.launch({ headless: true, args: glArgs });
-  browserRef = browser;
-  const page = await browser.newPage({ viewport: { width, height } });
-  page.on('pageerror', (err) => console.error('[PAGE ERROR]', err));
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') console.error('[CONSOLE ERROR]', msg.text());
-  });
-
   const targetUrl = `${url}/engine/index.html?headless=1&scene=/${opts.scene}&width=${width}&height=${height}`;
-  await page.goto(targetUrl, { waitUntil: 'networkidle' });
-  await page.waitForFunction(() => typeof window.__RENDER_FRAME__ === 'function', { timeout: 120000 });
+  const launched = await launchBrowserWithProbe(opts, targetUrl, width, height);
+  const { browser, page, webgl, software, backend } = launched;
+  browserRef = browser;
 
-  const webgl = await page.evaluate(() => {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return { ok: false, vendor: 'none', renderer: 'none', version: 'none' };
-    const debug = gl.getExtension('WEBGL_debug_renderer_info');
-    const vendor = debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
-    const renderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-    const version = gl.getParameter(gl.VERSION);
-    const lose = gl.getExtension('WEBGL_lose_context');
-    if (lose) lose.loseContext();
-    return { ok: true, vendor: String(vendor), renderer: String(renderer), version: String(version) };
-  });
+  Object.assign(state.stats, { gpuBackend: backend, webgl: { ...webgl, software } });
 
-  const software = !webgl.ok || SOFTWARE_RENDERER.test(`${webgl.vendor} ${webgl.renderer}`);
-  Object.assign(state.stats, { webgl: { ...webgl, software } });
-
-  console.log(`[WEBGL] Vendor: ${webgl.vendor} | Renderer: ${webgl.renderer}`);
+  console.log(`[WEBGL] Backend: ${backend} | Vendor: ${webgl.vendor} | Renderer: ${webgl.renderer}`);
   console.log(`[WEBGL] Version: ${webgl.version} | software=${software}`);
 
   if (opts.requireGpu && software) {
@@ -280,6 +398,10 @@ async function main() {
   ], { stdio: ['pipe', 'inherit', 'inherit'] });
   ffmpegProc = ffmpeg;
 
+  ffmpeg.stdin.on('error', (err) => {
+    ffmpegStdinError = err;
+    console.error('[FFMPEG STDIN ERROR]', err.message || err);
+  });
   ffmpeg.on('error', (err) => {
     console.error('[FFMPEG SPAWN ERROR]', err);
     ffmpegClosed = true;
@@ -287,8 +409,10 @@ async function main() {
     writeStats({ ok: false, reason: 'ffmpeg_spawn_error' });
     process.exit(EXIT_FATAL);
   });
-  ffmpeg.on('close', () => {
+  ffmpeg.on('close', (code, signal) => {
     ffmpegClosed = true;
+    ffmpegExitCode = code;
+    ffmpegSignal = signal;
   });
 
   const shardCount = endFrame - startFrame;
@@ -298,6 +422,12 @@ async function main() {
   let firstFrameSec = null;
 
   for (let f = startFrame; f < endFrame; f++) {
+    if (ffmpegClosed || ffmpegStdinError) {
+      throw new Error(
+        `FFmpeg terminated early before frame ${f}: code=${ffmpegExitCode} signal=${ffmpegSignal || 'none'} err=${ffmpegStdinError?.message || 'none'}`
+      );
+    }
+
     const t = f / fps;
     const started = process.hrtime.bigint();
     await page.evaluate((timeSec) => window.__RENDER_FRAME__(timeSec), t);
@@ -317,7 +447,12 @@ async function main() {
       console.log(`Frames: ${done}/${shardCount} (${Math.round((done / shardCount) * 100)}%) — ${steady.toFixed(3)}s/frame`);
     }
 
-    if (opts.maxSecPerFrame != null && frameTimes.length > WARMUP_FRAMES && done % gateEvery === 0) {
+    const shouldCheckGate =
+      opts.maxSecPerFrame != null &&
+      ((frameTimes.length > WARMUP_FRAMES && (done % gateEvery === 0 || done === shardCount)) ||
+        (done === shardCount && shardCount <= WARMUP_FRAMES));
+
+    if (shouldCheckGate) {
       const steady = steadyAverage(frameTimes);
       if (steady > opts.maxSecPerFrame) {
         console.error(`[SPEED GATE] ${steady.toFixed(3)}s/frame exceeds --max-sec-per-frame ${opts.maxSecPerFrame} after ${done} frames`);
@@ -332,9 +467,12 @@ async function main() {
     }
   }
 
-  await finalizeFfmpeg();
-  if (!ffmpegClosed) {
-    await new Promise((resolve) => ffmpeg.once('close', resolve));
+  await finalizeFfmpeg(false);
+  if (ffmpegStdinError) {
+    throw new Error(`FFmpeg stdin error: ${ffmpegStdinError.message || ffmpegStdinError}`);
+  }
+  if (ffmpegExitCode !== 0) {
+    throw new Error(`FFmpeg exited with code ${ffmpegExitCode} (signal ${ffmpegSignal || 'none'})`);
   }
 
   const steady = steadyAverage(frameTimes);
@@ -364,7 +502,7 @@ main().catch(async (err) => {
   state.stats.reason = state.stats.reason && state.stats.reason !== 'not_started' ? state.stats.reason : 'error';
   state.stats.error = String((err && err.message) || err);
   writeStats();
-  await finalizeFfmpeg();
+  await finalizeFfmpeg(true);
   if (browserRef) {
     try { await browserRef.close(); } catch { /* ignore */ }
   }

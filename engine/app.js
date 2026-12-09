@@ -15,7 +15,11 @@ const sceneConfig = await fetch(scenePath).then((r) => r.json());
 const width = Number(params.get('width')) || sceneConfig.width || window.innerWidth;
 const height = Number(params.get('height')) || sceneConfig.height || window.innerHeight;
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: 'high-performance',
+  preserveDrawingBuffer: true
+});
 renderer.setSize(width, height, false);
 renderer.setPixelRatio(isHeadless ? 1 : Math.min(window.devicePixelRatio, 1.5));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -40,6 +44,13 @@ const bloomPass = new UnrealBloomPass(
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
+try {
+  if (document.fonts && document.fonts.ready) {
+    await document.fonts.ready;
+  }
+} catch {
+  /* ignore font readiness errors */
+}
 const wordAtlas = createWordAtlas(sceneConfig.terms);
 
 function createWordLayer(count, baseScale = [2.2, 1.1]) {
@@ -327,7 +338,7 @@ function renderAtTime(t) {
   if (tunnelLayer.mesh.visible) {
     for (let i = 0; i < TUNNEL_COUNT; i++) {
       const d = tunnelData[i];
-      const zLoop = ((d.z + time * d.speed) % 65.0) - 55.0;
+      const zLoop = ((((d.z + time * d.speed) % 65.0) + 65.0) % 65.0) - 55.0;
       const twist = d.angle + time * 0.45 + zLoop * 0.04;
       dummy.position.set(Math.cos(twist) * d.radius, Math.sin(twist) * d.radius, zLoop);
       dummy.lookAt(camera.position.x, camera.position.y, zLoop + 6.0);
@@ -387,6 +398,9 @@ function renderAtTime(t) {
   }
 
   composer.render();
+  if (isHeadless) {
+    renderer.getContext().finish();
+  }
 }
 
 window.__RENDER_FRAME__ = (timeSec) => {
